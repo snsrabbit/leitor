@@ -16,12 +16,13 @@
   button { font:inherit; border:0; border-radius:10px; padding:12px 14px; background:var(--card); color:var(--txt); cursor:pointer; }
   button.pri { background:var(--acc); color:#04202e; font-weight:600; }
   button.danger { background:#7f1d1d; }
+  .btnlike { display:block; text-align:center; border-radius:10px; padding:12px 14px; background:var(--card); color:var(--txt); cursor:pointer; width:100%; }
   .row { display:flex; gap:8px; flex-wrap:wrap; }
   .row > button { flex:1 1 auto; }
   #cam { position:relative; display:none; margin-bottom:12px; border-radius:12px; overflow:hidden; background:#000; }
   #cam.on { display:block; }
   video { width:100%; display:block; max-height:55vh; object-fit:cover; }
-  #guide { position:absolute; left:5%; right:5%; top:50%; height:28%; transform:translateY(-50%); border:2px solid rgba(56,189,248,.8); border-radius:8px; pointer-events:none; }
+  #guide { position:absolute; left:3%; right:3%; top:50%; height:40%; transform:translateY(-50%); border:2px solid rgba(56,189,248,.8); border-radius:8px; pointer-events:none; }
   #cam .ctrl { position:absolute; bottom:8px; left:8px; right:8px; display:flex; gap:8px; }
   #cam .ctrl button { flex:1; background:rgba(15,23,42,.8); }
   #msg { min-height:1.4em; margin:8px 0; color:var(--mut); font-size:.95rem; }
@@ -50,10 +51,16 @@
   </div>
 </div>
 
+<div class="row" id="zoomRow" style="display:none; align-items:center; margin-bottom:8px">
+  <span class="muted">Zoom</span><input type="range" id="zoom" style="flex:1">
+</div>
 <div class="row">
   <button class="pri" id="btnScan">📷 Ler código</button>
+  <label for="photo" style="margin:0; flex:1"><span class="btnlike">📸 Tirar foto</span></label>
+  <input type="file" id="photo" accept="image/*" capture="environment" hidden>
 </div>
 <div id="msg"></div>
+<div id="last" class="muted"></div>
 
 <label><input type="checkbox" id="optBoleto" checked> Modo boleto (só aceita códigos de boleto válidos)</label>
 <label><input type="checkbox" id="optLinha" checked> Mostrar como linha digitável (formato que o app do banco aceita)</label>
@@ -190,8 +197,50 @@ function addCode(rawIn, format = 'manual') {
   return true;
 }
 
+/* ---------- Decodificador (ZXing embutido + leitor nativo do Chrome) ---------- */
+let zxReady = null;
+function zx() {
+  if (!zxReady) zxReady = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = 'zxing/zxing-reader.js';
+    s.onload = () => {
+      ZXingWASM.prepareZXingModule({ overrides: { locateFile: (p, pre) => p.endsWith('.wasm') ? 'zxing/' + p : pre + p } });
+      res(ZXingWASM);
+    };
+    s.onerror = () => { zxReady = null; rej(new Error('falha ao carregar leitor')); };
+    document.head.appendChild(s);
+  });
+  return zxReady;
+}
+const ZX_OPTS = { formats: ['ITF', 'Code128', 'Code39', 'EAN13', 'EAN8', 'UPCA', 'Codabar', 'QRCode'], tryHarder: true, tryRotate: true, maxNumberOfSymbols: 2 };
+// lê códigos de uma imagem (canvas). Retorna [{text, format}]
+async function decodeCanvas(cv) {
+  const out = [];
+  try {
+    const Z = await zx();
+    const img = cv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cv.width, cv.height);
+    for (const r of await Z.readBarcodes(img, ZX_OPTS)) if (r.isValid && r.text) out.push({ text: r.text, format: r.format });
+  } catch (e) { console.warn(e); }
+  if (!out.length && detector) {
+    try { for (const c of await detector.detect(cv)) out.push({ text: c.rawValue, format: c.format }); } catch (e) {}
+  }
+  return out;
+}
+function handleRead(val, format, fromPhoto) {
+  const d = digits(val);
+  $('last').textContent = 'Último lido: ' + val + (tipoBoleto(d) ? ' ✔' : (d.length === 44 ? ' (dígito não confere)' : ` (${d.length} dígitos)`));
+  // boletos válidos entram direto (DV confere); outros exigem 2 leituras iguais seguidas (ou foto)
+  const ok = tipoBoleto(d) || fromPhoto || (val === lastSeen && ++seenCount >= 2);
+  if (val !== lastSeen) { lastSeen = val; seenCount = 1; }
+  if (!ok) return null;
+  const r = addCode(val, format);
+  if (r === false) msg('Lido, mas não é um boleto válido (desmarque "Modo boleto" se não for boleto)', 'bad');
+  return r;
+}
+
 /* ---------- Câmera ---------- */
-let stream = null, detector = null, scanning = false, lastSeen = '', seenCount = 0, cooldown = 0;
+let stream = null, detector = null, scanning = false, lastSeen = '', seenCount = 0, cooldown = 0, frameN = 0;
+const cv = document.createElement('canvas');
+if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector(); } catch (e) {} }
 function beep() {
   try {
     const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator();
@@ -200,22 +249,36 @@ function beep() {
   if (navigator.vibrate) navigator.vibrate(80);
 }
 async function startScan() {
-  if (!('BarcodeDetector' in window)) {
-    msg('Este navegador não lê códigos. Use o Google Chrome atualizado no Android (ou digite manualmente).', 'bad'); return;
-  }
+  zx().catch(() => {});
   try {
-    const supported = await BarcodeDetector.getSupportedFormats();
-    detector = new BarcodeDetector({ formats: supported });
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, focusMode: 'continuous' },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       audio: false
     });
-  } catch (e) { msg('Não consegui abrir a câmera: ' + e.message, 'bad'); return; }
+  } catch (e) { msg('Não consegui abrir a câmera: ' + e.message + ' — use "📸 Tirar foto"', 'bad'); return; }
   const v = $('video'); v.srcObject = stream; await v.play();
+  const tr = stream.getVideoTracks()[0], caps = tr.getCapabilities ? tr.getCapabilities() : {};
+  if (caps.focusMode && caps.focusMode.includes('continuous')) tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  const z = $('zoom');
+  if (caps.zoom) {
+    z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 5); z.step = caps.zoom.step || 0.1;
+    z.value = Math.min(Math.max(caps.zoom.min, 1.5), z.max);
+    tr.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => {});
+    $('zoomRow').style.display = '';
+  } else $('zoomRow').style.display = 'none';
   $('cam').classList.add('on'); $('btnScan').style.display = 'none';
-  msg('Aponte para o código, deixando-o deitado dentro do retângulo');
+  msg('Segure o celular a uns 20–30 cm, com o código deitado dentro do retângulo');
   scanning = true; loop();
 }
+$('zoom').oninput = e => {
+  const tr = stream && stream.getVideoTracks()[0];
+  if (tr) tr.applyConstraints({ advanced: [{ zoom: +e.target.value }] }).catch(() => {});
+};
+$('video').onclick = () => { // toque na imagem = tentar focar de novo
+  const tr = stream && stream.getVideoTracks()[0]; if (!tr) return;
+  tr.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] })
+    .then(() => tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })).catch(() => {});
+};
 function stopScan() {
   scanning = false;
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -223,22 +286,39 @@ function stopScan() {
 }
 async function loop() {
   if (!scanning) return;
+  const v = $('video');
   try {
-    const codes = await detector.detect($('video'));
-    for (const c of codes) {
-      const val = c.rawValue;
-      if (!val || Date.now() < cooldown) continue;
-      // boletos válidos entram direto (DV confere); outros exigem 2 leituras iguais seguidas
-      const d = digits(val);
-      const ok = tipoBoleto(d) || (val === lastSeen && ++seenCount >= 2);
-      if (val !== lastSeen) { lastSeen = val; seenCount = 1; }
-      if (!ok) continue;
-      const r = addCode(val, c.format);
-      if (r) { cooldown = Date.now() + 1500; if (r === true) beep(); lastSeen = ''; }
+    if (v.videoWidth && Date.now() >= cooldown) {
+      const W = v.videoWidth, H = v.videoHeight;
+      // alterna: faixa central (onde está o retângulo) em resolução cheia / quadro inteiro
+      const full = (frameN++ % 3) === 2;
+      const sy = full ? 0 : Math.round(H * 0.3), sh = full ? H : Math.round(H * 0.4);
+      cv.width = W; cv.height = sh;
+      cv.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, sy, W, sh, 0, 0, W, sh);
+      for (const c of await decodeCanvas(cv)) {
+        const r = handleRead(c.text, c.format);
+        if (r) { cooldown = Date.now() + 1500; if (r === true) beep(); lastSeen = ''; break; }
+      }
     }
-  } catch (e) {}
-  setTimeout(loop, 120);
+  } catch (e) { console.warn(e); }
+  setTimeout(loop, 60);
 }
+// Foto pela câmera nativa (foco melhor) ou da galeria
+$('photo').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  msg('Lendo foto...');
+  try {
+    const bmp = await createImageBitmap(f);
+    const s = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+    cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s);
+    cv.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, cv.width, cv.height);
+    const codes = await decodeCanvas(cv);
+    if (!codes.length) return msg('Não achei código na foto. Tente mais perto, reto e sem sombra.', 'bad');
+    let added = 0;
+    for (const c of codes) { if (handleRead(c.text, c.format, true) === true) added++; }
+    if (added) beep();
+  } catch (err) { msg('Erro ao ler foto: ' + err.message, 'bad'); }
+};
 $('btnScan').onclick = startScan;
 $('btnStop').onclick = stopScan;
 $('btnTorch').onclick = async () => {
