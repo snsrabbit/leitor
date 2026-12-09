@@ -23,6 +23,11 @@
   #cam.on { display:block; }
   video { width:100%; display:block; max-height:55vh; object-fit:cover; }
   #guide { position:absolute; left:3%; right:3%; top:50%; height:40%; transform:translateY(-50%); border:2px solid rgba(56,189,248,.8); border-radius:8px; pointer-events:none; }
+  #flash { position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .45s ease-out; border:10px solid transparent; }
+  #flash.ok { background:rgba(34,197,94,.45); border-color:#22c55e; }
+  #flash.dup { background:rgba(234,179,8,.40); border-color:#eab308; }
+  #flash.show { opacity:1; transition:none; }
+  #flash span { position:absolute; top:12px; left:0; right:0; text-align:center; font-weight:700; font-size:1.3rem; color:#fff; text-shadow:0 1px 4px #000; }
   #cam .ctrl { position:absolute; bottom:8px; left:8px; right:8px; display:flex; gap:8px; }
   #cam .ctrl button { flex:1; background:rgba(15,23,42,.8); }
   #msg { min-height:1.4em; margin:8px 0; color:var(--mut); font-size:.95rem; }
@@ -45,6 +50,7 @@
 <div id="cam">
   <video id="video" playsinline muted></video>
   <div id="guide"></div>
+  <div id="flash"><span></span></div>
   <div class="ctrl">
     <button id="btnTorch">🔦 Lanterna</button>
     <button id="btnStop">✖ Parar</button>
@@ -279,6 +285,11 @@ $('video').onclick = () => { // toque na imagem = tentar focar de novo
   tr.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] })
     .then(() => tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })).catch(() => {});
 };
+function flash(kind, text) {
+  const f = $('flash'); f.className = kind + ' show'; f.querySelector('span').textContent = text;
+  if (kind === 'dup' && navigator.vibrate) navigator.vibrate([40, 60, 40]);
+  setTimeout(() => f.classList.remove('show'), 350);
+}
 function stopScan() {
   scanning = false;
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -297,7 +308,12 @@ async function loop() {
       cv.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, sy, W, sh, 0, 0, W, sh);
       for (const c of await decodeCanvas(cv)) {
         const r = handleRead(c.text, c.format);
-        if (r) { cooldown = Date.now() + 1500; if (r === true) beep(); lastSeen = ''; break; }
+        if (r) {
+          cooldown = Date.now() + 1500; lastSeen = '';
+          if (r === true) { beep(); flash('ok', '✔ Código #' + items.length + ' lido'); }
+          else flash('dup', 'Já está na lista');
+          break;
+        }
       }
     }
   } catch (e) { console.warn(e); }
