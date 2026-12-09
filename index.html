@@ -178,11 +178,15 @@ function render() {
   $('empty').style.display = items.length ? 'none' : '';
 }
 async function copyText(t) {
-  try { await navigator.clipboard.writeText(t); return true; }
-  catch (e) {
-    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta);
-    ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
-  }
+  // cópia síncrona primeiro (dentro do toque), depois a API moderna
+  let ok = false;
+  try {
+    const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:2em;height:2em;opacity:0;font-size:16px';
+    document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, t.length);
+    ok = document.execCommand('copy'); ta.remove();
+  } catch (e) {}
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) { return ok; }
 }
 async function copyItem(i) {
   if (await copyText(copyValue(items[i]))) { items[i].done = true; save(); render(); msg(`Código #${i + 1} copiado`, 'ok'); }
@@ -365,14 +369,16 @@ h1{font-size:1.1rem}p{color:#94a3b8;font-size:.9rem}
 </style></head><body><h1>Códigos (${data.length}) — ${date}</h1>
 <p>Toque num código para copiar. Ele some da lista depois de copiado.</p><div id="l"></div>
 <button id="u">↩ Desfazer último</button><div id="t">Copiado!</div>
+<div id="m" style="display:none;margin-top:12px"><p>Não consegui copiar sozinho. Segure no texto abaixo e copie:</p><textarea readonly style="width:100%;height:4em;font-size:16px;background:#1e293b;color:#e2e8f0;border-radius:8px"></textarea></div>
 <script>
 var D=${json},K='cod-ocultos-${Date.now()}',H=[];try{H=JSON.parse(localStorage.getItem(K))||[]}catch(e){}
 function sv(){try{localStorage.setItem(K,JSON.stringify(H))}catch(e){}}
-function cp(t){if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t).catch(function(){return fb(t)});return Promise.resolve(fb(t))}
-function fb(t){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}
+function fb(t){var ok=false;try{var a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.cssText='position:fixed;top:0;left:0;width:2em;height:2em;opacity:0;font-size:16px';document.body.appendChild(a);a.focus();a.select();a.setSelectionRange(0,t.length);ok=document.execCommand('copy');a.remove();window.getSelection&&window.getSelection().removeAllRanges()}catch(e){}return ok}
+function cp(t){var ok=fb(t);if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t).then(function(){return true},function(){return ok});return Promise.resolve(ok)}
+function manual(d){var m=document.getElementById('m');m.style.display='block';var x=m.querySelector('textarea');x.value=d.copy;x.focus();x.select()}
 function r(){var l=document.getElementById('l');l.innerHTML='';var left=0;D.forEach(function(d){if(H.indexOf(d.n)>=0)return;left++;
 var b=document.createElement('button');b.className='c';b.innerHTML='<small>#'+d.n+(d.info?' · '+d.info:'')+'</small><b></b>';b.querySelector('b').textContent=d.show;
-b.onclick=function(){cp(d.copy).then(function(){H.push(d.n);sv();r();var t=document.getElementById('t');t.style.display='block';setTimeout(function(){t.style.display='none'},1200)})};l.appendChild(b)});
+b.onclick=function(){var v=d.copy;cp(v).then(function(ok){if(!ok)return manual(d);H.push(d.n);sv();r();var t=document.getElementById('t');t.textContent='#'+d.n+' copiado: …'+v.slice(-8);t.style.display='block';clearTimeout(window.tt);window.tt=setTimeout(function(){t.style.display='none'},1800)})};l.appendChild(b)});
 if(!left)l.innerHTML='<p>✅ Todos copiados!</p>';document.getElementById('u').style.display=H.length?'block':'none'}
 document.getElementById('u').onclick=function(){H.pop();sv();r()};r();
 <\/script></body></html>`;
