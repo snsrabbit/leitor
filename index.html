@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Leitor de Códigos</title>
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --txt:#e2e8f0; --mut:#94a3b8; --ok:#22c55e; --acc:#38bdf8; --bad:#ef4444; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--txt); padding:12px 12px 90px; }
+  h1 { font-size:1.15rem; margin:4px 0 12px; }
+  button { font:inherit; border:0; border-radius:10px; padding:12px 14px; background:var(--card); color:var(--txt); cursor:pointer; }
+  button.pri { background:var(--acc); color:#04202e; font-weight:600; }
+  button.danger { background:#7f1d1d; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .row > button { flex:1 1 auto; }
+  #cam { position:relative; display:none; margin-bottom:12px; border-radius:12px; overflow:hidden; background:#000; }
+  #cam.on { display:block; }
+  video { width:100%; display:block; max-height:55vh; object-fit:cover; }
+  #guide { position:absolute; left:5%; right:5%; top:50%; height:28%; transform:translateY(-50%); border:2px solid rgba(56,189,248,.8); border-radius:8px; pointer-events:none; }
+  #cam .ctrl { position:absolute; bottom:8px; left:8px; right:8px; display:flex; gap:8px; }
+  #cam .ctrl button { flex:1; background:rgba(15,23,42,.8); }
+  #msg { min-height:1.4em; margin:8px 0; color:var(--mut); font-size:.95rem; }
+  #msg.ok { color:var(--ok); } #msg.bad { color:var(--bad); }
+  ul { list-style:none; padding:0; margin:12px 0; }
+  li { background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; display:flex; gap:10px; align-items:center; }
+  li.done { opacity:.4; }
+  li .code { flex:1; font-family:ui-monospace, monospace; font-size:.92rem; word-break:break-all; }
+  li .tag { font-size:.72rem; color:var(--mut); font-family:system-ui; display:block; margin-top:2px; }
+  li button { padding:8px 10px; }
+  .muted { color:var(--mut); font-size:.85rem; }
+  .bar { position:fixed; left:0; right:0; bottom:0; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); background:rgba(15,23,42,.95); border-top:1px solid #334155; }
+  label { display:flex; gap:8px; align-items:center; font-size:.9rem; color:var(--mut); margin:8px 0; }
+  input[type=text] { flex:1; font:inherit; padding:10px; border-radius:10px; border:1px solid #334155; background:var(--card); color:var(--txt); }
+</style>
+</head>
+<body>
+<h1>📷 Leitor de Códigos de Barras</h1>
+
+<div id="cam">
+  <video id="video" playsinline muted></video>
+  <div id="guide"></div>
+  <div class="ctrl">
+    <button id="btnTorch">🔦 Lanterna</button>
+    <button id="btnStop">✖ Parar</button>
+  </div>
+</div>
+
+<div class="row">
+  <button class="pri" id="btnScan">📷 Ler código</button>
+</div>
+<div id="msg"></div>
+
+<label><input type="checkbox" id="optBoleto" checked> Modo boleto (só aceita códigos de boleto válidos)</label>
+<label><input type="checkbox" id="optLinha" checked> Mostrar como linha digitável (formato que o app do banco aceita)</label>
+
+<details>
+  <summary class="muted">Digitar manualmente</summary>
+  <div class="row" style="margin-top:8px">
+    <input type="text" id="manual" inputmode="numeric" placeholder="Código de barras ou linha digitável">
+    <button id="btnAdd">Adicionar</button>
+  </div>
+</details>
+
+<ul id="list"></ul>
+<p class="muted" id="empty">Nenhum código ainda. Toque em "Ler código".<br>Na lista, toque num código para copiar (ele fica apagadinho).</p>
+
+<div class="bar row">
+  <button id="btnShare" class="pri">📤 Enviar página</button>
+  <button id="btnText">📋 Texto</button>
+  <button id="btnClear" class="danger">🗑</button>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'leitor-codigos-v1';
+let items = [];
+try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch (e) {} };
+
+/* ---------- Boleto ---------- */
+const digits = s => (s || '').replace(/\D/g, '');
+function mod10(num) {
+  let sum = 0, w = 2;
+  for (let i = num.length - 1; i >= 0; i--) {
+    let p = +num[i] * w; if (p > 9) p = Math.floor(p / 10) + (p % 10);
+    sum += p; w = w === 2 ? 1 : 2;
+  }
+  return (10 - (sum % 10)) % 10;
+}
+function mod11Banco(num) {
+  let sum = 0, w = 2;
+  for (let i = num.length - 1; i >= 0; i--) { sum += +num[i] * w; w = w === 9 ? 2 : w + 1; }
+  const dv = 11 - (sum % 11);
+  return (dv === 0 || dv === 10 || dv === 11) ? 1 : dv;
+}
+function mod11Conc(num) {
+  let sum = 0, w = 2;
+  for (let i = num.length - 1; i >= 0; i--) { sum += +num[i] * w; w = w === 9 ? 2 : w + 1; }
+  const r = sum % 11;
+  return (r === 0 || r === 1) ? 0 : 11 - r;
+}
+// Valida um código de barras de 44 dígitos. Retorna 'banco' | 'conc' | null
+function tipoBoleto(c) {
+  if (!/^\d{44}$/.test(c)) return null;
+  if (c[0] === '8') {
+    const m = c[2];
+    const f = (m === '6' || m === '7') ? mod10 : (m === '8' || m === '9') ? mod11Conc : null;
+    if (!f) return null;
+    return f(c.slice(0, 3) + c.slice(4)) === +c[3] ? 'conc' : null;
+  }
+  return mod11Banco(c.slice(0, 4) + c.slice(5)) === +c[4] ? 'banco' : null;
+}
+function linhaDigitavel(c) {
+  const t = tipoBoleto(c);
+  if (t === 'banco') {
+    const livre = c.slice(19);
+    const f1 = c.slice(0, 4) + livre.slice(0, 5), f2 = livre.slice(5, 15), f3 = livre.slice(15, 25);
+    return `${f1.slice(0,5)}.${f1.slice(5)}${mod10(f1)} ${f2.slice(0,5)}.${f2.slice(5)}${mod10(f2)} ${f3.slice(0,5)}.${f3.slice(5)}${mod10(f3)} ${c[4]} ${c.slice(5, 19)}`;
+  }
+  if (t === 'conc') {
+    const f = (c[2] === '6' || c[2] === '7') ? mod10 : mod11Conc;
+    const parts = [];
+    for (let i = 0; i < 4; i++) { const b = c.slice(i * 11, i * 11 + 11); parts.push(`${b}-${f(b)}`); }
+    return parts.join(' ');
+  }
+  return null;
+}
+// Converte linha digitável digitada (47/48) de volta p/ código de barras (44)
+function linhaParaBarras(d) {
+  if (d.length === 47) return d.slice(0,4) + d[32] + d.slice(33,47) + d.slice(4,9) + d.slice(10,20) + d.slice(21,31);
+  if (d.length === 48) return d.slice(0,11) + d.slice(12,23) + d.slice(24,35) + d.slice(36,47);
+  return null;
+}
+function valorBoleto(c) {
+  const t = tipoBoleto(c);
+  let cents = null;
+  if (t === 'banco') cents = +c.slice(9, 19);
+  else if (t === 'conc' && (c[2] === '6' || c[2] === '8')) cents = +c.slice(4, 15);
+  return cents ? (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '';
+}
+const display = it => ($('optLinha').checked && it.boleto) ? linhaDigitavel(it.raw) : it.raw;
+const copyValue = it => digits(display(it)) || it.raw;
+
+/* ---------- Lista ---------- */
+function render() {
+  const ul = $('list'); ul.innerHTML = '';
+  items.forEach((it, i) => {
+    const li = document.createElement('li'); if (it.done) li.className = 'done';
+    const span = document.createElement('div'); span.className = 'code';
+    span.textContent = display(it);
+    const tag = document.createElement('span'); tag.className = 'tag';
+    tag.textContent = [`#${i + 1}`, it.boleto ? (it.boleto === 'conc' ? 'Conta/tributo' : 'Boleto') : it.format, valorBoleto(it.raw)].filter(Boolean).join(' · ');
+    span.appendChild(tag);
+    span.onclick = () => copyItem(i);
+    const del = document.createElement('button'); del.textContent = '✕';
+    del.onclick = () => { items.splice(i, 1); save(); render(); };
+    li.append(span, del); ul.appendChild(li);
+  });
+  $('empty').style.display = items.length ? 'none' : '';
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta);
+    ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
+  }
+}
+async function copyItem(i) {
+  if (await copyText(copyValue(items[i]))) { items[i].done = true; save(); render(); msg(`Código #${i + 1} copiado`, 'ok'); }
+}
+function msg(t, cls = '') { const m = $('msg'); m.textContent = t; m.className = cls; }
+
+function addCode(rawIn, format = 'manual') {
+  let raw = (rawIn || '').trim();
+  let d = digits(raw);
+  if (d.length === 47 || d.length === 48) { const b = linhaParaBarras(d); if (b && tipoBoleto(b)) d = b; }
+  const boleto = tipoBoleto(d);
+  if (boleto) raw = d;
+  if ($('optBoleto').checked && !boleto) return false;
+  if (!raw) return false;
+  if (items.some(it => it.raw === raw)) { msg('Esse código já está na lista', 'bad'); return 'dup'; }
+  items.push({ raw, format, boleto, t: Date.now() }); save(); render();
+  msg(`✔ Código #${items.length} adicionado ${valorBoleto(raw)}`, 'ok');
+  return true;
+}
+
+/* ---------- Câmera ---------- */
+let stream = null, detector = null, scanning = false, lastSeen = '', seenCount = 0, cooldown = 0;
+function beep() {
+  try {
+    const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator();
+    o.frequency.value = 1200; o.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 120);
+  } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate(80);
+}
+async function startScan() {
+  if (!('BarcodeDetector' in window)) {
+    msg('Este navegador não lê códigos. Use o Google Chrome atualizado no Android (ou digite manualmente).', 'bad'); return;
+  }
+  try {
+    const supported = await BarcodeDetector.getSupportedFormats();
+    detector = new BarcodeDetector({ formats: supported });
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, focusMode: 'continuous' },
+      audio: false
+    });
+  } catch (e) { msg('Não consegui abrir a câmera: ' + e.message, 'bad'); return; }
+  const v = $('video'); v.srcObject = stream; await v.play();
+  $('cam').classList.add('on'); $('btnScan').style.display = 'none';
+  msg('Aponte para o código, deixando-o deitado dentro do retângulo');
+  scanning = true; loop();
+}
+function stopScan() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; $('cam').classList.remove('on'); $('btnScan').style.display = '';
+}
+async function loop() {
+  if (!scanning) return;
+  try {
+    const codes = await detector.detect($('video'));
+    for (const c of codes) {
+      const val = c.rawValue;
+      if (!val || Date.now() < cooldown) continue;
+      // boletos válidos entram direto (DV confere); outros exigem 2 leituras iguais seguidas
+      const d = digits(val);
+      const ok = tipoBoleto(d) || (val === lastSeen && ++seenCount >= 2);
+      if (val !== lastSeen) { lastSeen = val; seenCount = 1; }
+      if (!ok) continue;
+      const r = addCode(val, c.format);
+      if (r) { cooldown = Date.now() + 1500; if (r === true) beep(); lastSeen = ''; }
+    }
+  } catch (e) {}
+  setTimeout(loop, 120);
+}
+$('btnScan').onclick = startScan;
+$('btnStop').onclick = stopScan;
+$('btnTorch').onclick = async () => {
+  const tr = stream && stream.getVideoTracks()[0]; if (!tr) return;
+  const on = !(tr.getSettings().torch);
+  try { await tr.applyConstraints({ advanced: [{ torch: on }] }); } catch (e) { msg('Lanterna não suportada', 'bad'); }
+};
+$('btnAdd').onclick = () => {
+  const r = addCode($('manual').value);
+  if (r === false) msg('Código inválido (desmarque "Modo boleto" para aceitar qualquer código)', 'bad');
+  else if (r === true) $('manual').value = '';
+};
+$('optLinha').onchange = render;
+
+/* ---------- Exportar ---------- */
+function exportHtml() {
+  const data = items.map((it, i) => ({ n: i + 1, show: display(it), copy: copyValue(it), info: valorBoleto(it.raw) }));
+  const json = JSON.stringify(data).replace(/</g, '\\u003c');
+  const date = new Date().toLocaleString('pt-BR');
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Códigos ${date}</title><style>
+body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0}
+h1{font-size:1.1rem}p{color:#94a3b8;font-size:.9rem}
+.c{display:block;width:100%;text-align:left;font:inherit;border:0;border-radius:10px;padding:14px;margin:0 0 10px;background:#1e293b;color:#e2e8f0}
+.c b{font-family:ui-monospace,monospace;font-size:1rem;word-break:break-all;display:block}.c small{color:#94a3b8}
+#t{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#22c55e;color:#052e16;padding:10px 16px;border-radius:20px;display:none}
+#u{display:none;width:100%;padding:12px;border:0;border-radius:10px;font:inherit;background:#334155;color:#e2e8f0}
+</style></head><body><h1>Códigos (${data.length}) — ${date}</h1>
+<p>Toque num código para copiar. Ele some da lista depois de copiado.</p><div id="l"></div>
+<button id="u">↩ Desfazer último</button><div id="t">Copiado!</div>
+<script>
+var D=${json},K='cod-ocultos-${Date.now()}',H=[];try{H=JSON.parse(localStorage.getItem(K))||[]}catch(e){}
+function sv(){try{localStorage.setItem(K,JSON.stringify(H))}catch(e){}}
+function cp(t){if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t).catch(function(){return fb(t)});return Promise.resolve(fb(t))}
+function fb(t){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}
+function r(){var l=document.getElementById('l');l.innerHTML='';var left=0;D.forEach(function(d){if(H.indexOf(d.n)>=0)return;left++;
+var b=document.createElement('button');b.className='c';b.innerHTML='<small>#'+d.n+(d.info?' · '+d.info:'')+'</small><b></b>';b.querySelector('b').textContent=d.show;
+b.onclick=function(){cp(d.copy).then(function(){H.push(d.n);sv();r();var t=document.getElementById('t');t.style.display='block';setTimeout(function(){t.style.display='none'},1200)})};l.appendChild(b)});
+if(!left)l.innerHTML='<p>✅ Todos copiados!</p>';document.getElementById('u').style.display=H.length?'block':'none'}
+document.getElementById('u').onclick=function(){H.pop();sv();r()};r();
+<\/script></body></html>`;
+}
+$('btnShare').onclick = async () => {
+  if (!items.length) return msg('Lista vazia', 'bad');
+  const name = `codigos-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.html`;
+  const file = new File([exportHtml()], name, { type: 'text/html' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Códigos de barras' }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
+  msg('Arquivo baixado: ' + name, 'ok');
+};
+$('btnText').onclick = async () => {
+  if (!items.length) return msg('Lista vazia', 'bad');
+  const text = items.map(copyValue).join('\n\n');
+  if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  if (await copyText(text)) msg('Lista copiada — cole no WhatsApp', 'ok');
+};
+$('btnClear').onclick = () => { if (items.length && confirm('Apagar todos os códigos da lista?')) { items = []; save(); render(); msg(''); } };
+
+render();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
